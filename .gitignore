@@ -1,0 +1,31 @@
+## Visual Studio / .NET Core gitignore
+## ─────────────────────────────────────────────
+
+# Build folders (compiled files)
+bin/
+obj/
+
+# User-specific files (VS / VS Code settings)
+.vs/
+.vscode/
+*.user
+*.userosscache
+*.suo
+*.userprefs
+
+# OS-generated files
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+
+# Secrets & Configuration Files
+# ⚠️ We ignore appsettings.json or files with private keys to prevent committing passwords to GitHub.
+appsettings.Development.json
+appsettings.json
+
+# EF Core Migration Snapshots (optional, but keep them if sharing database schema)
+# Migrations/
+
+# Log files
+*.log
+logs/
