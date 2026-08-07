@@ -3,12 +3,16 @@ using ExpenseTrackerAPI.Data;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.IdentityModel.Tokens;
 using System.Text;
+using Microsoft.OpenApi;
 
 var builder = WebApplication.CreateBuilder(args);
+
+// ✅ Step 1: Register AppDbContext with MySQL
 var connectionString = builder.Configuration.GetConnectionString("DefaultConnection");
 builder.Services.AddDbContext<AppDbContext>(options =>
     options.UseMySql(connectionString, ServerVersion.AutoDetect(connectionString)));
 
+// ✅ Step 2: Configure JWT Authentication
 var jwtKey = builder.Configuration["Jwt:Key"] ?? throw new InvalidOperationException("JWT Key is missing.");
 builder.Services.AddAuthentication(options =>
 {
@@ -29,12 +33,59 @@ builder.Services.AddAuthentication(options =>
     };
 });
 
+// ✅ Step 3: Add Controllers support
 builder.Services.AddControllers();
 
+// ✅ Step 4: Configure Swagger Gen with JWT Security Definition
+builder.Services.AddEndpointsApiExplorer();
+builder.Services.AddSwaggerGen(options =>
+{
+    options.SwaggerDoc("v1", new OpenApiInfo
+    {
+        Title = "Expense Tracker API",
+        Version = "v1",
+        Description = "A secure REST API for tracking expenses built with ASP.NET Core & MySQL."
+    });
+
+    // Define the Bearer Auth Scheme
+    options.AddSecurityDefinition("Bearer", new OpenApiSecurityScheme
+    {
+        Name = "Authorization",
+        Type = SecuritySchemeType.Http,
+        Scheme = "Bearer",
+        BearerFormat = "JWT",
+        In = ParameterLocation.Header,
+        Description = "Enter your JWT token."
+    });
+
+    // Apply Bearer Auth globally to all endpoints in Swagger
+    options.AddSecurityRequirement(document => new OpenApiSecurityRequirement
+    {
+        [new OpenApiSecuritySchemeReference("Bearer", document)] = []
+    });
+});
+
 var app = builder.Build();
+
+// ✅ Register Global Exception Handling Middleware FIRST
 app.UseMiddleware<ExpenseTrackerAPI.Middleware.ExceptionHandlingMiddleware>();
+
+// Configure the HTTP request pipeline.
+if (app.Environment.IsDevelopment())
+{
+    app.UseSwagger();
+    app.UseSwaggerUI(c =>
+    {
+        c.SwaggerEndpoint("/swagger/v1/swagger.json", "Expense Tracker API v1");
+    });
+}
+
 app.UseHttpsRedirection();
+
+// ✅ Step 5: Use Authentication before Authorization
 app.UseAuthentication();
 app.UseAuthorization();
+
 app.MapControllers();
+
 app.Run();
