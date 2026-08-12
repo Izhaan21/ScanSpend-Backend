@@ -3,6 +3,7 @@ using Microsoft.EntityFrameworkCore;
 using ExpenseTrackerAPI.Data;
 using ExpenseTrackerAPI.Models;
 using ExpenseTrackerAPI.DTOs;
+using Google.Apis.Auth;
 
 namespace ExpenseTrackerAPI.Controllers
 {
@@ -68,6 +69,61 @@ namespace ExpenseTrackerAPI.Controllers
 
             // 4. Return the token to the client
             return Ok(new { Token = token });
+        }
+
+
+        // POST: api/auth/google
+        // Accepts a Google ID Token from Flutter, verifies it with Google,
+        // then finds or creates a user in MySQL and returns our custom JWT.
+        [HttpPost("google")]
+        public async Task<IActionResult> GoogleLogin([FromBody] GoogleLoginDto request)
+        {
+            try
+            {
+                // Step 1: Verify the ID Token with Google's servers
+                // The audience must match our Web Client ID from Google Cloud Console
+                var validationSettings = new GoogleJsonWebSignature.ValidationSettings
+                {
+                    Audience = new[] { _configuration["Google:WebClientId"] }
+                };
+
+                // This call contacts Google and throws an exception if the token is invalid
+                var payload = await GoogleJsonWebSignature.ValidateAsync(request.IdToken, validationSettings);
+
+                // Step 2: Extract user info from the verified payload
+                var email = payload.Email;
+                var name = payload.Name ?? email;
+
+                // Step 3: Find or create the user in MySQL
+                var user = await _context.Users.FirstOrDefaultAsync(u => u.Email == email);
+
+                if (user == null)
+                {
+                    // New user — register them automatically
+                    // Google users don't have a password, so we store a random hash
+                    var randomPassword = BCrypt.Net.BCrypt.HashPassword(Guid.NewGuid().ToString());
+                    user = new User
+                    {
+                        Email = email,
+                        PasswordHash = randomPassword
+                    };
+                    _context.Users.Add(user);
+                    await _context.SaveChangesAsync();
+                }
+
+                // Step 4: Generate and return our custom JWT token
+                string token = CreateToken(user);
+                return Ok(new { Token = token, Email = email, Name = name });
+            }
+            catch (InvalidJwtException)
+            {
+                // Google said the token is invalid (expired, tampered, wrong audience)
+                return Unauthorized(new { Error = "Invalid Google ID Token." });
+            }
+            catch (Exception ex)
+            {
+                return StatusCode(500, new { Error = $"Google login failed: {ex.Message}" });
+            }
         }
 
         private string CreateToken(User user)
