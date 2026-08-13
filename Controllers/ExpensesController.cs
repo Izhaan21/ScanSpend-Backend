@@ -8,8 +8,6 @@ using ExpenseTrackerAPI.Models;
 
 namespace ExpenseTrackerAPI.Controllers
 {
-    // [Authorize] means: ALL endpoints in this controller require a valid JWT token.
-    // If you call without a token, you get 401 Unauthorized.
     [Authorize]
     [ApiController]
     [Route("api/[controller]")]
@@ -17,7 +15,6 @@ namespace ExpenseTrackerAPI.Controllers
     {
         private readonly AppDbContext _context;
 
-        // Constructor: .NET injects the database context automatically
         public ExpensesController(AppDbContext context)
         {
             _context = context;
@@ -28,63 +25,32 @@ namespace ExpenseTrackerAPI.Controllers
         // ─────────────────────────────────────────────
         private int GetUserId()
         {
-            // The JWT token contains a "nameidentifier" claim with the user's ID
-            // We stored this when we created the token in AuthController
             var userIdClaim = User.FindFirstValue(ClaimTypes.NameIdentifier);
             return int.Parse(userIdClaim!);
         }
 
         // ─────────────────────────────────────────────
-        // GET /api/expenses
-        // Returns ALL expenses for the currently logged-in user
-        // ─────────────────────────────────────────────
-        [HttpGet]
-        public async Task<IActionResult> GetAllExpenses()
-        {
-            int userId = GetUserId();
-
-            // Fetch only expenses that belong to the logged-in user
-            var expenses = await _context.Expenses
-                .Where(e => e.UserId == userId)
-                .OrderByDescending(e => e.Date)  // Newest expenses first
-                .Select(e => new
-                {
-                    e.Id,
-                    e.Title,
-                    e.Amount,
-                    e.Category,
-                    e.Date
-                })
-                .ToListAsync();
-
-            return Ok(expenses);
-        }
-
-        // ─────────────────────────────────────────────
         // GET /api/expenses/summary
-        // Returns total spent and category-wise breakdown of expenses
+        // Returns total spent and category-wise breakdown
         // ─────────────────────────────────────────────
         [HttpGet("summary")]
         public async Task<IActionResult> GetExpensesSummary()
         {
             int userId = GetUserId();
 
-            // 1. Get all expenses for this user
             var userExpenses = await _context.Expenses
                 .Where(e => e.UserId == userId)
                 .ToListAsync();
 
-            // 2. Calculate summary statistics
-            var totalSpent = userExpenses.Sum(e => e.Amount);
+            var totalSpent = userExpenses.Sum(e => e.Total);
             var totalCount = userExpenses.Count;
 
-            // 3. Group by category and sum amount
             var categoryBreakdown = userExpenses
                 .GroupBy(e => e.Category)
                 .Select(g => new
                 {
                     Category = g.Key,
-                    TotalAmount = g.Sum(e => e.Amount),
+                    TotalAmount = g.Sum(e => e.Total),
                     Count = g.Count()
                 })
                 .OrderByDescending(c => c.TotalAmount)
@@ -99,9 +65,52 @@ namespace ExpenseTrackerAPI.Controllers
         }
 
         // ─────────────────────────────────────────────
+        // GET /api/expenses
+        // Returns ALL expenses for the logged-in user (with their items)
+        // ─────────────────────────────────────────────
+        [HttpGet]
+        public async Task<IActionResult> GetAllExpenses()
+        {
+            int userId = GetUserId();
+
+            var expenses = await _context.Expenses
+                .Where(e => e.UserId == userId)
+                .Include(e => e.Items)             // Load items alongside each expense
+                .OrderByDescending(e => e.Date)
+                .Select(e => new
+                {
+                    e.Id,
+                    e.Title,
+                    e.MerchantName,
+                    e.Category,
+                    e.Date,
+                    e.Total,
+                    e.Subtotal,
+                    e.Tax,
+                    e.Discount,
+                    e.Currency,
+                    e.PaymentMethod,
+                    e.Address,
+                    e.Phone,
+                    e.ReceiptNumber,
+                    e.Memo,
+                    e.Status,
+                    Items = e.Items.Select(i => new
+                    {
+                        i.Id,
+                        i.Name,
+                        i.Price,
+                        i.Quantity
+                    }).ToList()
+                })
+                .ToListAsync();
+
+            return Ok(expenses);
+        }
+
+        // ─────────────────────────────────────────────
         // GET /api/expenses/{id}
-        // Returns a single expense by its ID
-        // Note: we use "{id:int}" route constraint to avoid conflict with "summary"
+        // Returns a single expense by ID (with its items)
         // ─────────────────────────────────────────────
         [HttpGet("{id:int}")]
         public async Task<IActionResult> GetExpenseById(int id)
@@ -110,17 +119,35 @@ namespace ExpenseTrackerAPI.Controllers
 
             var expense = await _context.Expenses
                 .Where(e => e.Id == id && e.UserId == userId)
+                .Include(e => e.Items)
                 .Select(e => new
                 {
                     e.Id,
                     e.Title,
-                    e.Amount,
+                    e.MerchantName,
                     e.Category,
-                    e.Date
+                    e.Date,
+                    e.Total,
+                    e.Subtotal,
+                    e.Tax,
+                    e.Discount,
+                    e.Currency,
+                    e.PaymentMethod,
+                    e.Address,
+                    e.Phone,
+                    e.ReceiptNumber,
+                    e.Memo,
+                    e.Status,
+                    Items = e.Items.Select(i => new
+                    {
+                        i.Id,
+                        i.Name,
+                        i.Price,
+                        i.Quantity
+                    }).ToList()
                 })
                 .FirstOrDefaultAsync();
 
-            // If expense not found OR belongs to a different user: return 404
             if (expense == null)
                 return NotFound(new { Error = "Expense not found." });
 
@@ -129,80 +156,116 @@ namespace ExpenseTrackerAPI.Controllers
 
         // ─────────────────────────────────────────────
         // POST /api/expenses
-        // Creates a new expense for the logged-in user
+        // Creates a new expense with optional nested items
         // ─────────────────────────────────────────────
         [HttpPost]
         public async Task<IActionResult> CreateExpense([FromBody] CreateExpenseDto dto)
         {
             int userId = GetUserId();
 
-            // Build the Expense object using the validated DTO data
             var expense = new Expense
             {
-                Title    = dto.Title,
-                Amount   = dto.Amount,
-                Category = dto.Category,
-                Date     = DateTime.UtcNow,
-                UserId   = userId   // Link this expense to the logged-in user
+                Title        = dto.MerchantName.Length > 0 ? dto.MerchantName : dto.Title,
+                MerchantName = dto.MerchantName,
+                Category     = dto.Category,
+                Date         = dto.Date ?? DateTime.UtcNow,
+                Total        = dto.Total,
+                Subtotal     = dto.Subtotal,
+                Tax          = dto.Tax,
+                Discount     = dto.Discount,
+                Currency     = dto.Currency,
+                PaymentMethod = dto.PaymentMethod,
+                Address      = dto.Address,
+                Phone        = dto.Phone,
+                ReceiptNumber = dto.ReceiptNumber,
+                Memo         = dto.Memo,
+                Status       = dto.Status,
+                UserId       = userId,
+                // Map incoming DTO items to ExpenseItem entities
+                Items = dto.Items.Select(i => new ExpenseItem
+                {
+                    Name     = i.Name,
+                    Price    = i.Price,
+                    Quantity = i.Quantity
+                }).ToList()
             };
 
-            _context.Expenses.Add(expense);         // Stage the new expense
-            await _context.SaveChangesAsync();       // Commit to the database
+            _context.Expenses.Add(expense);
+            await _context.SaveChangesAsync();   // EF Core saves expense + all items in one transaction
 
-            // Return 201 Created with the new expense data
             return CreatedAtAction(nameof(GetExpenseById), new { id = expense.Id }, new
             {
                 expense.Id,
-                expense.Title,
-                expense.Amount,
+                expense.MerchantName,
                 expense.Category,
-                expense.Date
+                expense.Total,
+                expense.Date,
+                ItemCount = expense.Items.Count
             });
         }
 
         // ─────────────────────────────────────────────
         // PUT /api/expenses/{id}
-        // Updates an existing expense
+        // Updates an existing expense and replaces its items
         // ─────────────────────────────────────────────
-        [HttpPut("{id}")]
+        [HttpPut("{id:int}")]
         public async Task<IActionResult> UpdateExpense(int id, [FromBody] UpdateExpenseDto dto)
         {
             int userId = GetUserId();
 
-            // Find the expense that belongs to this user
             var expense = await _context.Expenses
+                .Include(e => e.Items)   // Load existing items so we can replace them
                 .FirstOrDefaultAsync(e => e.Id == id && e.UserId == userId);
 
             if (expense == null)
                 return NotFound(new { Error = "Expense not found." });
 
-            // Update the fields with the new values from the request
-            expense.Title    = dto.Title;
-            expense.Amount   = dto.Amount;
-            expense.Category = dto.Category;
+            // Update all fields
+            expense.Title         = dto.MerchantName.Length > 0 ? dto.MerchantName : dto.Title;
+            expense.MerchantName  = dto.MerchantName;
+            expense.Category      = dto.Category;
+            expense.Total         = dto.Total;
+            expense.Subtotal      = dto.Subtotal;
+            expense.Tax           = dto.Tax;
+            expense.Discount      = dto.Discount;
+            expense.Currency      = dto.Currency;
+            expense.PaymentMethod = dto.PaymentMethod;
+            expense.Address       = dto.Address;
+            expense.Phone         = dto.Phone;
+            expense.ReceiptNumber = dto.ReceiptNumber;
+            expense.Memo          = dto.Memo;
+            expense.Status        = dto.Status;
 
-            // If user provides a new date, update it. Otherwise, keep the original date.
             if (dto.Date.HasValue)
                 expense.Date = dto.Date.Value;
 
-            await _context.SaveChangesAsync();   // Save changes to MySQL
+            // Replace all child items with the new list from the request
+            expense.Items.Clear();
+            expense.Items.AddRange(dto.Items.Select(i => new ExpenseItem
+            {
+                Name     = i.Name,
+                Price    = i.Price,
+                Quantity = i.Quantity
+            }));
+
+            await _context.SaveChangesAsync();
 
             return Ok(new
             {
                 Message = "Expense updated successfully.",
                 expense.Id,
-                expense.Title,
-                expense.Amount,
-                expense.Category,
-                expense.Date
+                expense.MerchantName,
+                expense.Total,
+                expense.Date,
+                ItemCount = expense.Items.Count
             });
         }
 
         // ─────────────────────────────────────────────
         // DELETE /api/expenses/{id}
-        // Deletes an expense by its ID
+        // Deletes an expense AND all its items (via cascade)
         // ─────────────────────────────────────────────
-        [HttpDelete("{id}")]
+        [HttpDelete("{id:int}")]
         public async Task<IActionResult> DeleteExpense(int id)
         {
             int userId = GetUserId();
@@ -213,10 +276,10 @@ namespace ExpenseTrackerAPI.Controllers
             if (expense == null)
                 return NotFound(new { Error = "Expense not found." });
 
-            _context.Expenses.Remove(expense);   // Stage the deletion
-            await _context.SaveChangesAsync();   // Commit to the database
+            _context.Expenses.Remove(expense);
+            await _context.SaveChangesAsync();   // Cascade deletes all child items automatically
 
-            return Ok(new { Message = $"Expense '{expense.Title}' deleted successfully." });
+            return Ok(new { Message = $"Expense '{expense.MerchantName}' deleted successfully." });
         }
     }
 }

@@ -1,20 +1,32 @@
-using System.ComponentModel.DataAnnotations;
-
 namespace ExpenseTrackerAPI.DTOs
 {
+    // DTO for updating a full receipt expense with all ScanSpend fields
     public class UpdateExpenseDto
     {
-        [Required]
-        [MinLength(3, ErrorMessage = "Title must be at least 3 characters long.")]
+        // Basic fields
         public string Title { get; set; } = string.Empty;
-
-        [Required]
-        [Range(0.01, double.MaxValue, ErrorMessage = "Amount must be greater than zero.")]
-        public decimal Amount { get; set; }
-
-        [Required]
         public string Category { get; set; } = string.Empty;
-
         public DateTime? Date { get; set; }
+
+        // ScanSpend: Merchant info
+        public string MerchantName { get; set; } = string.Empty;
+        public string Address { get; set; } = string.Empty;
+        public string Phone { get; set; } = string.Empty;
+        public string ReceiptNumber { get; set; } = string.Empty;
+        public string PaymentMethod { get; set; } = string.Empty;
+
+        // ScanSpend: Financial breakdown
+        public decimal Total { get; set; }
+        public decimal Subtotal { get; set; }
+        public decimal Tax { get; set; }
+        public decimal Discount { get; set; }
+
+        // ScanSpend: Metadata
+        public string Currency { get; set; } = "$";
+        public string Memo { get; set; } = string.Empty;
+        public string Status { get; set; } = "Pending";
+
+        // ScanSpend: Replaced list of items
+        public List<CreateExpenseItemDto> Items { get; set; } = new();
     }
 }
