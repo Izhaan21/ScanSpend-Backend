@@ -55,6 +55,13 @@ builder.Services.AddAuthentication(options =>
 
 // ✅ Step 3: Add Controllers support
 builder.Services.AddControllers();
+
+// Match the Flutter web development server. Use --web-port=64220.
+const string flutterWeb = "ScanSpendWeb";
+builder.Services.AddCors(options => options.AddPolicy(flutterWeb, policy =>
+    policy.WithOrigins("http://localhost:64220")
+          .WithMethods("GET", "POST", "PUT", "DELETE")
+          .WithHeaders("Content-Type", "Authorization")));
 builder.Services.AddSingleton(TimeProvider.System);
 builder.Services.AddSingleton<RecoveryWorker>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<RecoveryWorker>());
@@ -106,6 +113,8 @@ if (app.Environment.IsDevelopment())
 }
 
 app.UseHttpsRedirection();
+app.UseRouting();
+app.UseCors(flutterWeb);
 
 // ✅ Step 5: Use Authentication before Authorization
 app.UseAuthentication();
