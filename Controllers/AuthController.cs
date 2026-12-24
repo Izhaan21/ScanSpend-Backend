@@ -137,6 +137,7 @@ namespace ExpenseTrackerAPI.Controllers
             var claims = new List<System.Security.Claims.Claim>
             {
                 new System.Security.Claims.Claim(System.Security.Claims.ClaimTypes.NameIdentifier, user.Id.ToString()),
+                new System.Security.Claims.Claim("pwd_ver", SessionStamp.For(keyString, user.PasswordHash)),
                 new System.Security.Claims.Claim(System.Security.Claims.ClaimTypes.Email, user.Email)
             };
 

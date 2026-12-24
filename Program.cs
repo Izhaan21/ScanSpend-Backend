@@ -5,6 +5,9 @@ using Microsoft.IdentityModel.Tokens;
 using System.Text;
 using Microsoft.OpenApi;
 
+using ExpenseTrackerAPI.Controllers;
+using System.Security.Claims;
+
 var builder = WebApplication.CreateBuilder(args);
 
 // ✅ Step 1: Register AppDbContext with MySQL
@@ -21,6 +24,23 @@ builder.Services.AddAuthentication(options =>
 })
 .AddJwtBearer(options =>
 {
+    options.Events = new JwtBearerEvents
+    {
+        OnTokenValidated = async context =>
+        {
+            var principal = context.Principal;
+            var stamp = principal?.FindFirstValue("pwd_ver");
+            if (stamp is null || !int.TryParse(principal?.FindFirstValue(ClaimTypes.NameIdentifier), out var id))
+            {
+                context.Fail("Sign in again.");
+                return;
+            }
+            var db = context.HttpContext.RequestServices.GetRequiredService<AppDbContext>();
+            var hash = await db.Users.AsNoTracking().Where(u => u.Id == id)
+                .Select(u => u.PasswordHash).SingleOrDefaultAsync(context.HttpContext.RequestAborted);
+            if (hash is null || stamp != SessionStamp.For(jwtKey, hash)) context.Fail("Sign in again.");
+        }
+    };
     options.TokenValidationParameters = new TokenValidationParameters
     {
         ValidateIssuer = true,
@@ -35,6 +55,11 @@ builder.Services.AddAuthentication(options =>
 
 // ✅ Step 3: Add Controllers support
 builder.Services.AddControllers();
+builder.Services.AddSingleton(TimeProvider.System);
+builder.Services.AddSingleton<RecoveryWorker>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<RecoveryWorker>());
+builder.Services.AddHttpClient("recovery", client => client.Timeout = TimeSpan.FromSeconds(10))
+    .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 
 // ✅ Step 4: Configure Swagger Gen with JWT Security Definition
 builder.Services.AddEndpointsApiExplorer();
