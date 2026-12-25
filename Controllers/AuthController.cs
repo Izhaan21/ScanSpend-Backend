@@ -20,31 +20,41 @@ namespace ExpenseTrackerAPI.Controllers
             _configuration = configuration;
         }
 
-        // POST: api/auth/register
-        [HttpPost("register")]
-        public async Task<IActionResult> Register(UserRegisterDto request)
+        // Only the address is needed at this stage. No pending user row or password is stored.
+        [HttpPost("register/request-code"), RequestSizeLimit(4096)]
+        public IActionResult RequestSignupCode(RecoveryRequest input, [FromServices] RecoveryWorker worker)
         {
-            // 1. Check if the user already exists in the database
-            if (await _context.Users.AnyAsync(u => u.Email == request.Email))
+            if (!PasswordRecoveryController.ValidEmail(input.Email)) return BadRequest();
+            if (!worker.Configured) return StatusCode(503);
+            if (!worker.Enqueue(input.Email.Trim(), signup: true)) return StatusCode(429);
+            return Accepted(new { message = "If eligible, check your email for a signup code." });
+        }
+
+        // Serialize inserts from both sign-up methods on this single-instance service.
+        private static readonly SemaphoreSlim CreationGate = new(1, 1);
+
+        [HttpPost("register"), RequestSizeLimit(4096)]
+        public async Task<IActionResult> Register(UserRegisterDto request, [FromServices] RecoveryWorker worker)
+        {
+            if (!PasswordRecoveryController.ValidEmail(request.Email)
+                || string.IsNullOrWhiteSpace(request.Password) || request.Password.Length < 6
+                || request.Password.Contains('\0') || System.Text.Encoding.UTF8.GetByteCount(request.Password) > 72
+                || request.Code is not { Length: 8 } || !request.Code.All(char.IsAsciiDigit))
+                return BadRequest();
+
+            var verified = worker.SignupCodes.Consume(request.Email.Trim(), request.Code);
+            if (verified is null) return BadRequest("Invalid or expired signup code.");
+            var hash = BCrypt.Net.BCrypt.HashPassword(request.Password);
+            await CreationGate.WaitAsync();
+            try
             {
-                return BadRequest("User with this email already exists.");
+                if (await _context.Users.AnyAsync(u => u.Email == verified.Email))
+                    return Conflict("Account already exists. Please sign in.");
+                _context.Users.Add(new User { Email = verified.Email, PasswordHash = hash });
+                await _context.SaveChangesAsync();
+                return Ok("User registered successfully!");
             }
-
-            // 2. Hash the plain-text password using BCrypt
-            string passwordHash = BCrypt.Net.BCrypt.HashPassword(request.Password);
-
-            // 3. Create a new User database model object
-            var newUser = new User
-            {
-                Email = request.Email,
-                PasswordHash = passwordHash
-            };
-
-            // 4. Save to MySQL via EF Core
-            _context.Users.Add(newUser);
-            await _context.SaveChangesAsync();
-
-            return Ok("User registered successfully!");
+            finally { CreationGate.Release(); }
         }
 
         // POST: api/auth/login
@@ -80,6 +90,7 @@ namespace ExpenseTrackerAPI.Controllers
         {
             try
             {
+                if (string.IsNullOrWhiteSpace(_configuration["Google:WebClientId"])) return StatusCode(503);
                 // Step 1: Verify the ID Token with Google's servers
                 // The audience must match our Web Client ID from Google Cloud Console
                 var validationSettings = new GoogleJsonWebSignature.ValidationSettings
@@ -92,24 +103,30 @@ namespace ExpenseTrackerAPI.Controllers
 
                 // Step 2: Extract user info from the verified payload
                 var email = payload.Email;
+                if (!payload.EmailVerified || !PasswordRecoveryController.ValidEmail(email)
+                    || (!email.EndsWith("@gmail.com", StringComparison.OrdinalIgnoreCase)
+                        && string.IsNullOrWhiteSpace(payload.HostedDomain)))
+                    return Unauthorized(new { Error = "Use email verification for this address." });
                 var name = payload.Name ?? email;
-
-                // Step 3: Find or create the user in MySQL
-                var user = await _context.Users.FirstOrDefaultAsync(u => u.Email == email);
-
-                if (user == null)
+                User user;
+                await CreationGate.WaitAsync();
+                try
                 {
-                    // New user — register them automatically
-                    // Google users don't have a password, so we store a random hash
-                    var randomPassword = BCrypt.Net.BCrypt.HashPassword(Guid.NewGuid().ToString());
-                    user = new User
+                    var found = await _context.Users.FirstOrDefaultAsync(u => u.Email == email);
+                    if (found != null && !string.Equals(found.Email, email, StringComparison.OrdinalIgnoreCase))
+                        return Unauthorized();
+                    user = found ?? new User
                     {
                         Email = email,
-                        PasswordHash = randomPassword
+                        PasswordHash = BCrypt.Net.BCrypt.HashPassword(Guid.NewGuid().ToString())
                     };
-                    _context.Users.Add(user);
-                    await _context.SaveChangesAsync();
+                    if (found == null)
+                    {
+                        _context.Users.Add(user);
+                        await _context.SaveChangesAsync();
+                    }
                 }
+                finally { CreationGate.Release(); }
 
                 // Step 4: Generate and return our custom JWT token
                 string token = CreateToken(user);

@@ -88,32 +88,33 @@ public sealed class RecoveryCodes(TimeProvider clock)
 public sealed class RecoveryWorker(IServiceScopeFactory scopes, IHttpClientFactory clients,
     IConfiguration config, ILogger<RecoveryWorker> log, TimeProvider clock) : BackgroundService
 {
+    public RecoveryCodes SignupCodes { get; } = new(clock);
     public RecoveryCodes Codes { get; } = new(clock);
     public bool Configured => !string.IsNullOrWhiteSpace(config["Recovery:ApiKey"])
         && PasswordRecoveryController.ValidEmail(config["Recovery:Sender"]);
-    private readonly Channel<(string Email, bool Notice)> queue =
-        Channel.CreateBounded<(string, bool)>(64);
-    private readonly List<(string Email, DateTimeOffset Time)> recently = [];
+    private readonly Channel<(string Email, bool Notice, bool Signup)> queue =
+        Channel.CreateBounded<(string, bool, bool)>(64);
+    private readonly List<(string Email, DateTimeOffset Time, bool Signup)> recently = [];
 
     // Apply the same limits before account lookup for every address.
-    public bool Enqueue(string email)
+    public bool Enqueue(string email, bool signup = false)
     {
         lock (recently)
         {
             var now = clock.GetUtcNow();
             recently.RemoveAll(r => r.Time <= now.AddHours(-1));
-            var matches = recently.Where(r => string.Equals(r.Email, email, StringComparison.OrdinalIgnoreCase)).ToList();
+            var matches = recently.Where(r => r.Signup == signup && string.Equals(r.Email, email, StringComparison.OrdinalIgnoreCase)).ToList();
             if (matches.Count >= 4 || matches.Any(r => r.Time > now.AddMinutes(-1))) return true;
             if (recently.Count >= 100 || recently.Count(r => r.Time > now.AddMinutes(-1)) >= 15
-                || !queue.Writer.TryWrite((email, false))) return false;
-            recently.Add((email, now));
+                || !queue.Writer.TryWrite((email, false, signup))) return false;
+            recently.Add((email, now, signup));
             return true;
         }
     }
 
     public void Notify(string email)
     {
-        if (!queue.Writer.TryWrite((email, true))) log.LogWarning("Recovery notice queue full");
+        if (!queue.Writer.TryWrite((email, true, false))) log.LogWarning("Recovery notice queue full");
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -130,6 +131,14 @@ public sealed class RecoveryWorker(IServiceScopeFactory scopes, IHttpClientFacto
                 }
                 await using var scope = scopes.CreateAsyncScope();
                 var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+                if (job.Signup)
+                {
+                    if (await db.Users.AnyAsync(u => u.Email == job.Email, stoppingToken)) continue;
+                    var signupCode = SignupCodes.Issue(new ResetTicket(0, job.Email, string.Empty));
+                    await Send(job.Email, "Verify your ScanSpend email",
+                        $"Enter {signupCode} in ScanSpend within 10 minutes to finish creating your account. Never share it. If this was not you, ignore this email.", stoppingToken);
+                    continue;
+                }
                 var rows = await db.Users.AsNoTracking().Where(u => u.Email == job.Email)
                     .Select(u => new ResetTicket(u.Id, u.Email, u.PasswordHash)).Take(2).ToListAsync(stoppingToken);
                 if (rows.Count != 1 || !string.Equals(rows[0].Email, job.Email, StringComparison.OrdinalIgnoreCase)) continue;
