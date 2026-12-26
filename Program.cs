@@ -55,6 +55,8 @@ builder.Services.AddAuthentication(options =>
 
 // ✅ Step 3: Add Controllers support
 builder.Services.AddControllers();
+builder.Services.AddHttpClient("receipts", c => c.Timeout = TimeSpan.FromSeconds(45))
+    .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 
 // Match the Flutter web development server. Use --web-port=64220.
 const string flutterWeb = "ScanSpendWeb";
